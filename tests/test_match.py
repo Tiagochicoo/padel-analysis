@@ -161,6 +161,45 @@ def test_slices_of_other_settings_are_refused_until_told(command, capsys):
     assert command(capsys, "--restart")[0] == match.OK
 
 
+@pytest.mark.parametrize("extra, named", [
+    (("--backend", "torch-half"), "backend"), (("--pose-every", "2"), "pose every"),
+    (("--pose-size", "1280"), "pose size")])
+def test_slices_of_two_ways_of_detecting_never_mix(command, capsys, extra, named):
+    command(capsys)
+    code, events = command(capsys, *extra)
+    assert code == match.OTHER_RUN and named in events[-1]["message"]
+    assert command(capsys, *extra, "--restart")[0] == match.OK
+    assert command(capsys)[0] == match.OTHER_RUN
+
+
+def test_the_version_of_tensorrt_is_part_of_the_settings(monkeypatch):
+    from types import SimpleNamespace
+
+    from padel_analysis.inference import tensorrt_engine
+
+    args = match.parser().parse_args(
+        ["--video", "v", "--calibration", "c", "--out", "o", "--backend", "tensorrt"])
+    monkeypatch.setattr(tensorrt_engine, "tensorrt", lambda: SimpleNamespace(__version__="11.4"))
+    assert match.detection_settings(args)["backend"] == "tensorrt 11.4"
+
+    def missing():
+        raise RuntimeError("TensorRT is not installed for this Python")
+    monkeypatch.setattr(tensorrt_engine, "tensorrt", missing)
+    with pytest.raises(match.Refused, match="not installed"):
+        match.detection_settings(args)
+
+
+@pytest.mark.parametrize("every", [2, 3])
+def test_skipping_frames_does_not_depend_on_the_slices(command, capsys, every):
+    command(capsys, "--pose-every", str(every), out="whole")
+    command.detector.calls = 0
+    command(capsys, "--pose-every", str(every), "--slice-frames", "7", "--start", "1",
+            out="cut")
+    whole, cut = _output(command, "whole"), _output(command, "cut")
+    assert whole["contacts"] == cut["contacts"] and whole["quality"]["four_players_share"] == 1.0
+    assert command.detector.calls < SCENE_FRAMES * 0.8
+
+
 def test_new_contact_weights_reuse_the_detections(command, capsys):
     command(capsys)
     calls = command.detector.calls

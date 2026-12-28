@@ -114,3 +114,17 @@ def test_suppression_scales_with_the_resolution(tmp_path):
     path = _weights(tmp_path, 8, {"size": [1280, 720], "width": 8, "spacing": 3})
     large = NetCandidates(path, spacing=3, device="cpu")
     assert large.suppression == 2 * small.suppression
+
+
+def test_queued_and_immediate_answers_are_the_same(tmp_path):
+    finder = NetCandidates(_weights(tmp_path, 16), spacing=3, device="cpu", threshold=0.0)
+    rng = np.random.default_rng(1)
+    frames = {f: rng.integers(0, 255, (360, 640, 3), dtype=np.uint8) for f in (0, 3, 6)}
+    queued = finder.submit({f: finder.prepare(p) for f, p in frames.items()}, 3)
+    assert queued() == finder(frames, 3) != []
+    assert finder.submit({3: finder.prepare(frames[3])}, 3)() == []
+
+
+def test_an_unknown_backend_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        NetCandidates(_weights(tmp_path, 16), device="cpu", backend="magic")

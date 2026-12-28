@@ -4,10 +4,13 @@ Nothing downstream of this module sees an Ultralytics object, so the model can b
 replaced without touching tracking, analytics or rendering.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
+from ..inference.backends import BACKENDS, TENSORRT, TORCH, TORCH_HALF
 from .keypoints import LEFT_ANKLE, RIGHT_ANKLE
 
 PERSON_CLASS = 0
@@ -60,8 +63,21 @@ def detections_from_arrays(
     return detections
 
 
+@dataclass(frozen=True)
+class PreparedFrame:
+    """A frame resized for the network, with the size it had."""
+
+    picture: object
+    size: tuple[int, int]
+
+
 class PoseDetector:
-    """An Ultralytics pose model behind a plain-array interface."""
+    """A YOLO pose network behind a plain-array interface.
+
+    `detect` does everything at once. `prepare`, meant for another thread, and `submit`,
+    which returns before the answer is there, let the processor and the graphics card work
+    at the same time.
+    """
 
     def __init__(
         self,
@@ -69,32 +85,123 @@ class PoseDetector:
         imgsz: int = 1600,
         min_confidence: float = 0.25,
         device: str = "cuda",
+        backend: str = TORCH,
+        engines: Path | None = None,
     ) -> None:
         """Load the model.
 
         Args:
             imgsz: inference resolution; below 1600 the far-court players are missed.
+            backend: one of `BACKENDS`.
+            engines: where compiled TensorRT engines are kept.
         """
+        import torch
         from ultralytics import YOLO
 
-        self._model = YOLO(weights)
+        from ..inference.gpu import new_stream
+
+        if backend not in BACKENDS:
+            raise ValueError(f"unknown backend {backend!r}")
+        self._weights = Path(weights)
         self._imgsz = imgsz
         self._min_confidence = min_confidence
-        self._device = device
+        self._device = torch.device(device)
+        self._backend = backend
+        self._engines = engines
+        self._stream = new_stream(self._device)
+        self._network = YOLO(weights).model.fuse(verbose=False).eval().requires_grad_(False)
+        if backend != TORCH:
+            from .pose_decode import RawPose
+
+            self._network = RawPose(self._network)
+        self._ready: dict[tuple[int, int], object] = {}
+        if backend != TENSORRT:
+            self._network.to(self._device)
+        if backend == TORCH_HALF:
+            self._network.half().to(memory_format=torch.channels_last)
 
     def detect(self, frame: np.ndarray) -> list[PersonDetection]:
-        result = self._model.predict(
-            frame,
-            imgsz=self._imgsz,
-            classes=[PERSON_CLASS],
-            device=self._device,
-            verbose=False,
-        )[0]
-        if result.keypoints is None or result.boxes is None:
-            return []
-        return detections_from_arrays(
-            result.boxes.xyxy.cpu().numpy(),
-            result.boxes.conf.cpu().numpy(),
-            result.keypoints.data.cpu().numpy(),
-            min_confidence=self._min_confidence,
-        )
+        return self.submit(self.prepare(frame))()
+
+    def prepare(self, frame: np.ndarray) -> PreparedFrame:
+        """Resize the frame as the network was trained to read it; no use of the card."""
+        from ultralytics.data.augment import LetterBox
+
+        from ..inference.gpu import staged
+
+        picture = LetterBox(self._imgsz, auto=True, stride=32)(image=frame)
+        return PreparedFrame(staged(np.ascontiguousarray(picture), self._device),
+                             frame.shape[:2])
+
+    def submit(self, prepared: PreparedFrame) -> Callable[[], list[PersonDetection]]:
+        """Queue the frame and return the function that waits for its people."""
+        import torch
+
+        from ..inference.gpu import Answer, on_stream
+
+        with torch.inference_mode(), on_stream(self._stream):
+            picture = prepared.picture.to(self._device, non_blocking=True)
+            # blue-green-red rows to red-green-blue planes
+            picture = picture[None].permute(0, 3, 1, 2).flip(1).contiguous()
+            size = tuple(picture.shape[2:])
+            answer = Answer(self._placed(self._rows(picture, size), size, prepared.size))
+        return lambda: self._people(answer.numpy())
+
+    def _rows(self, picture, size: tuple[int, int]):
+        """Return the best anchors as rows of box centre and size, score and joints."""
+        import torch
+
+        from .pose_decode import best_anchors, decode_raw
+
+        if self._backend == TORCH:
+            answer = self._network(torch.div(picture, 255))[0][0]
+            return answer[:, best_anchors(answer[4])].T
+        picture = torch.div(picture, 255).half()
+        if self._backend == TENSORRT:
+            raw = self._engine(tuple(picture.shape))(picture)
+        else:
+            raw = self._network(picture.to(memory_format=torch.channels_last))
+        return decode_raw(*(tensor[0] for tensor in raw), size)
+
+    def _engine(self, shape: tuple[int, ...]):
+        """Return the engine for pictures of that shape, compiled the first time."""
+        import ultralytics
+
+        from ..inference.tensorrt_engine import default_cache, load_or_build
+        from ..pipeline.slices import sha256_of
+        from .pose_decode import RawPose
+
+        if shape not in self._ready:
+            self._ready[shape] = load_or_build(
+                self._engines or default_cache(), "pose", RawPose.OUTPUTS, shape,
+                lambda: self._network.to(self._device).half(),
+                weights=sha256_of(self._weights), ultralytics=ultralytics.__version__)
+            self._network.to("cpu")
+        return self._ready[shape]
+
+    @staticmethod
+    def _placed(rows, size: tuple[int, int], original: tuple[int, int]):
+        """Return each row as its box in the resized picture, its score, then its box and
+        its joints in the original one."""
+        import torch
+        from ultralytics.utils import ops
+
+        half = rows[:, 2:4] / 2
+        box = torch.cat([rows[:, :2] - half, rows[:, :2] + half], 1)
+        joints = rows[:, 5:].reshape(len(rows), -1, 3).clone()
+        placed = ops.scale_boxes(size, box.clone(), original)
+        joints = ops.scale_coords(size, joints, original)
+        return torch.cat([box, rows[:, 4:5], placed, joints.flatten(1)], 1)
+
+    def _people(self, rows: np.ndarray) -> list[PersonDetection]:
+        import torch
+        from torchvision.ops import nms
+
+        from .pose_decode import MOST_PEOPLE, OVERLAP
+
+        rows = rows[rows[:, 4] > self._min_confidence]
+        kept = nms(torch.from_numpy(rows[:, :4]), torch.from_numpy(rows[:, 4]), OVERLAP)
+        rows = rows[kept.numpy()[:MOST_PEOPLE]]
+        return detections_from_arrays(rows[:, 5:9], rows[:, 4],
+                                      rows[:, 9:].reshape(len(rows), -1, 3),
+                                      min_confidence=self._min_confidence)

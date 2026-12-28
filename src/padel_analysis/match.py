@@ -41,6 +41,7 @@ from pathlib import Path
 from .demo import SPACING, analyse
 from .geometry.calibration import Calibration
 from .geometry.calibration_check import MIN_VISIBLE_GROUND, check_calibration
+from .inference.backends import BACKENDS, TENSORRT, TORCH
 from .io.atomic import write_json_atomically
 from .io.stage_timer import StageTimer
 from .io.video_source import VideoMetadata, VideoSource
@@ -53,6 +54,7 @@ OK, FAILED, BAD_INPUT, BAD_CALIBRATION, OTHER_RUN, INTERRUPTED = 0, 1, 2, 3, 4, 
 SCHEMA_VERSION = "1.0"
 SLICE_FRAMES = 1800
 PROGRESS_FRAMES = 30
+POSE_SIZE = 1600
 TRAINED_FPS = (24.0, 36.0)
 """The ball and contact networks learned motion at 30 frames per second."""
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -99,6 +101,18 @@ def parser() -> argparse.ArgumentParser:
                         help="go on with too few visible points; the output says so")
     result.add_argument("--restart", action="store_true",
                         help="discard the slices already in DIR")
+    result.add_argument("--backend", choices=BACKENDS, default=TORCH,
+                        help="how the two detection networks run: torch is the reference, the "
+                             "others use half precision and change the results slightly; "
+                             "tensorrt compiles the networks on first use, which takes minutes")
+    result.add_argument("--engines", type=Path,
+                        help="where compiled TensorRT engines are kept; in the user's cache by "
+                             "default")
+    result.add_argument("--pose-every", type=int, choices=range(1, SPACING + 1), default=1,
+                        help="look for players on one frame out of N and interpolate the others")
+    result.add_argument("--pose-size", type=int, default=POSE_SIZE,
+                        help="longest side of the picture the player network reads; below "
+                             f"{POSE_SIZE} the far players are missed more often")
     result.add_argument("--source-url", default=SOURCE_URL,
                         help="where the source code of this engine is offered")
     return result
@@ -109,7 +123,23 @@ def load_detectors(args: argparse.Namespace):
     from .ball.heatmap_net import NetCandidates
     from .perception.pose_detector import PoseDetector
 
-    return PoseDetector(str(args.pose_weights)), NetCandidates(args.weights, spacing=SPACING)
+    how = {"backend": args.backend, "engines": args.engines}
+    return (PoseDetector(str(args.pose_weights), imgsz=args.pose_size, **how),
+            NetCandidates(args.weights, spacing=SPACING, **how))
+
+
+def detection_settings(args: argparse.Namespace) -> dict:
+    """Return the options that change what the detection pass finds."""
+    settings = {"backend": args.backend, "pose every": args.pose_every,
+                "pose size": args.pose_size}
+    if args.backend == TENSORRT:
+        from .inference.tensorrt_engine import tensorrt
+
+        try:
+            settings["backend"] = f"{TENSORRT} {tensorrt().__version__}"
+        except RuntimeError as exc:
+            raise Refused(BAD_INPUT, str(exc)) from exc
+    return settings
 
 
 def load_contact_model(path: Path):
@@ -147,6 +177,8 @@ def read_video(args: argparse.Namespace) -> VideoMetadata:
     if not 0 <= args.start < metadata.frame_count:
         raise Refused(BAD_INPUT, f"--start {args.start} is outside the video's "
                                  f"{metadata.frame_count} frames")
+    if args.pose_size < 320:
+        raise Refused(BAD_INPUT, "--pose-size must be at least 320")
     if args.frames is not None and args.frames < 1:
         raise Refused(BAD_INPUT, "--frames must be at least 1")
     return metadata
@@ -195,7 +227,7 @@ def detect(args, plan, store: SliceStore, report: Reporter) -> None:
             argparse.Namespace(video=args.video, calibration=args.calibration,
                                weights=args.weights, start=start, frames=count),
             detector=detector, finder=finder, stages=stages, progress=progress,
-            keep_observations=True)
+            keep_observations=True, pose_every=args.pose_every)
         analysis["seconds"] = {**stages.seconds, "slice": time.perf_counter() - slice_began}
         store.save(start, analysis)
         fresh += count
@@ -248,6 +280,7 @@ def run(args: argparse.Namespace, report: Reporter) -> None:
             "start": args.start,
             "frames": count,
             "slice frames": args.slice_frames,
+            **detection_settings(args),
         })
     model = load_contact_model(args.contact_weights)
     target = args.out / "match_data.json"

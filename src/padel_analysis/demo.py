@@ -27,10 +27,12 @@ from .contact.surfaces import Verdict, classify
 from .geometry.calibration import Calibration
 from .geometry.camera import court_surfaces, pose_from_calibration
 from .geometry.court import Court
+from .io.prefetch import prefetched
 from .io.stage_timer import StageTimer
 from .io.video_source import VideoSource
 from .perception.appearance import torso_histogram
 from .perception.ground_point import AnkleMidpoint
+from .perception.interpolate import between
 from .perception.pose_detector import PoseDetector
 from .rallies import strikers
 from .render.ball_overlay import (
@@ -50,6 +52,8 @@ from .render.video_writer import VideoWriter
 from .tracking.court_constraint import CourtObservation, CourtSlotTracker
 
 SPACING = 3
+READ_AHEAD = 4
+"""Frames decoded in advance, some 12 MB each at 1080 lines."""
 GESTURE_SPEED = 8.0
 STRIKE_SPEED = 20.0
 CONTACT_SPAN = 3
@@ -58,81 +62,162 @@ CONTACT_REACH = 2
 LEFT_WRIST, RIGHT_WRIST = 9, 10
 
 
+class _AtOnce:
+    """A detector or a ball finder that only knows how to answer immediately."""
+
+    def __init__(self, answer) -> None:
+        self._answer = answer
+
+    def prepare(self, frame):
+        return frame
+
+    def submit(self, *prepared):
+        answer = self._answer(*prepared)
+        return lambda: answer
+
+
 def analyse(
     args: argparse.Namespace, detector=None, finder=None, stages: StageTimer | None = None,
-    progress=None, keep_observations: bool = False,
+    progress=None, keep_observations: bool = False, pose_every: int = 1,
 ) -> dict:
     """Run the first pass: what the drawing needs, frame by frame, then the ball path.
 
+    Frames are read and resized in another thread, and each frame's networks run while
+    the answers for the frame before are read.
+
     Args:
         detector, finder: the player detector and the ball net, when already loaded.
-        stages: where the time spent per stage is added up.
+        stages: where the time spent per stage is added up, waiting included.
         progress: called with the number of frames done after each one, instead of
             printing every 300.
         keep_observations: also keep each person's court position and torso colours, so
             the players can be tracked again without reading the video.
+        pose_every: look for people on the frames whose number is a multiple of this only,
+            and interpolate between them; at most the ball net's look-ahead.
     """
+    if not 1 <= pose_every <= SPACING:
+        raise ValueError(f"pose_every must be between 1 and {SPACING}")
     if finder is None:
         from .ball.heatmap_net import NetCandidates
 
         finder = NetCandidates(args.weights, spacing=SPACING)
     detector = PoseDetector() if detector is None else detector
+    if not hasattr(detector, "submit"):
+        detector = _AtOnce(detector.detect)
+    if not hasattr(finder, "submit"):
+        finder = _AtOnce(finder)
     stages = StageTimer() if stages is None else stages
     calibration = Calibration.load(args.calibration)
     tracker = CourtSlotTracker()
     strategy = AnkleMidpoint()
     start, stop = args.start, args.start + args.frames - 1
     frames: dict[int, dict] = {}
+    pictures: dict[int, np.ndarray] = {}
+    for_pose: dict[int, object] = {}
+    for_ball: dict[int, object] = {}
+    people = _People(detector, for_pose, pose_every)
+
+    def prepared(source: VideoSource):
+        for index, frame in source.iter_frames(
+            start=max(0, start - SPACING), stop=stop + SPACING + 1
+        ):
+            yield (index, frame, detector.prepare(frame) if index % pose_every == 0 else None,
+                   finder.prepare(frame))
+
+    def finish(middle: int, ball) -> None:
+        with stages.measure("players"):
+            detections = people.at(middle)
+        with stages.measure("tracking"):
+            observations = observe(detections, pictures[middle], calibration, strategy)
+            assignment = tracker.update(observations)
+        with stages.measure("ball"):
+            raw = ball()
+        frames[middle] = {
+            "people": detections,
+            "assignment": assignment,
+            "positions": {
+                name: (
+                    float(observations[i].court_xy[0]),
+                    float(observations[i].court_xy[1]),
+                )
+                for name, i in assignment.items()
+            },
+            "wrists": [
+                (float(k[0]), float(k[1]))
+                for d in detections
+                for k in (d.keypoints[LEFT_WRIST], d.keypoints[RIGHT_WRIST])
+                if k[2] > 0.3
+            ],
+            "raw": raw,
+            "candidates": demote_inside_boxes(raw, [d.bbox for d in detections]),
+        }
+        if keep_observations:
+            frames[middle]["observations"] = observations
+        if progress is not None:
+            progress(middle - start + 1)
+        elif (middle - start + 1) % 300 == 0:
+            print(f"  {middle - start + 1}/{args.frames}", flush=True)
 
     with VideoSource(args.video) as source:
         size = (source.metadata.width, source.metadata.height)
-        window: dict[int, np.ndarray] = {}
-        for index, frame in stages.over("decode", source.iter_frames(
-            start=max(0, start - SPACING), stop=stop + SPACING + 1
-        )):
-            window[index] = frame
-            for old in [f for f in window if f < index - 2 * SPACING]:
-                del window[old]
-            middle = index - SPACING
-            if not start <= middle <= stop:
-                continue
-
-            with stages.measure("players"):
-                detections = detector.detect(window[middle])
-            with stages.measure("tracking"):
-                observations = observe(detections, window[middle], calibration, strategy)
-                assignment = tracker.update(observations)
-            with stages.measure("ball"):
-                raw = finder(window, middle)
-            frames[middle] = {
-                "people": detections,
-                "assignment": assignment,
-                "positions": {
-                    name: (
-                        float(observations[i].court_xy[0]),
-                        float(observations[i].court_xy[1]),
-                    )
-                    for name, i in assignment.items()
-                },
-                "wrists": [
-                    (float(k[0]), float(k[1]))
-                    for d in detections
-                    for k in (d.keypoints[LEFT_WRIST], d.keypoints[RIGHT_WRIST])
-                    if k[2] > 0.3
-                ],
-                "raw": raw,
-                "candidates": demote_inside_boxes(raw, [d.bbox for d in detections]),
-            }
-            if keep_observations:
-                frames[middle]["observations"] = observations
-            if progress is not None:
-                progress(middle - start + 1)
-            elif (middle - start + 1) % 300 == 0:
-                print(f"  {middle - start + 1}/{args.frames}", flush=True)
+        waiting = None
+        with prefetched(prepared(source), READ_AHEAD) as items:
+            for index, frame, pose_input, ball_input in stages.over("decode", items):
+                pictures[index], for_ball[index] = frame, ball_input
+                if pose_input is not None:
+                    for_pose[index] = pose_input
+                for held in (pictures, for_pose, for_ball):
+                    for old in [f for f in held if f < index - 2 * SPACING]:
+                        del held[old]
+                middle = index - SPACING
+                if not start <= middle <= stop:
+                    continue
+                with stages.measure("players"):
+                    people.submit(middle)
+                with stages.measure("ball"):
+                    ball = finder.submit(for_ball, middle)
+                if waiting is not None:
+                    finish(*waiting)
+                waiting = middle, ball
+            if waiting is not None:
+                finish(*waiting)
 
     with stages.measure("ball_path"):
         path = best_path({f: v["candidates"] for f, v in frames.items()}, start, stop)
     return {"start": start, "stop": stop, "size": size, "frames": frames, "path": path}
+
+
+class _People:
+    """The people of each frame, detected on some and interpolated on the others.
+
+    Which frames are analysed depends on their number alone, never on where a slice starts.
+    """
+
+    def __init__(self, detector, prepared: dict, every: int) -> None:
+        self._detector, self._prepared, self._every = detector, prepared, every
+        self._pending: dict[int, object] = {}
+        self._found: dict[int, list] = {}
+
+    def _around(self, frame: int) -> tuple[int, int]:
+        before = frame - frame % self._every
+        return before, before if before == frame else before + self._every
+
+    def submit(self, frame: int) -> None:
+        """Queue what this frame needs and was not queued yet."""
+        for key in self._around(frame):
+            if key not in self._pending and key not in self._found:
+                self._pending[key] = self._detector.submit(self._prepared[key])
+
+    def at(self, frame: int) -> list:
+        before, after = self._around(frame)
+        for key in (before, after):
+            if key not in self._found:
+                self._found[key] = self._pending.pop(key)()
+        for old in [f for f in self._found if f < before]:
+            del self._found[old]
+        if before == after:
+            return self._found[before]
+        return between(self._found[before], self._found[after], (frame - before) / self._every)
 
 
 def observe(detections, image, calibration, strategy) -> list[CourtObservation]:
