@@ -151,7 +151,7 @@ def main() -> None:
         raise SystemExit("the clip goes beyond the analysed minute")
 
     calibration = Calibration.load(minutes.calibration(args.match))
-    _, shown, events, pose = learned_events(analysis, calibration.points,
+    _, shown, events, pose = learned_events(analysis, calibration,
                                             ContactModel.load(args.contact_model))
     # contacts come from the analysis as it was measured; identities, from the
     # tracking as it is today

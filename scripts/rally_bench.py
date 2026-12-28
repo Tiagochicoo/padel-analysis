@@ -53,8 +53,8 @@ def minute(match: str, start: int, model: ContactModel) -> dict:
     if path.exists():
         return pickle.loads(path.read_bytes())
     analysis = pickle.loads(Path(minutes.analysis(match, start, "360")).read_bytes())
-    points = Calibration.load(minutes.calibration(match)).points
-    _, _, events, _ = learned_events(analysis, points, model)
+    calibration = Calibration.load(minutes.calibration(match))
+    _, _, events, _ = learned_events(analysis, calibration, model)
     with VideoSource(minutes.video(match)) as source:
         changes = frame_changes(source.iter_frames(start=analysis["start"],
                                                    stop=analysis["stop"] + 1))

@@ -156,7 +156,7 @@ def read_calibration(args: argparse.Namespace, metadata: VideoMetadata, report: 
     """Return the calibration and its check, or refuse it."""
     try:
         calibration = Calibration.load(args.calibration)
-        check = check_calibration(calibration.points, (metadata.width, metadata.height))
+        check = check_calibration(calibration, (metadata.width, metadata.height))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise Refused(BAD_CALIBRATION, f"unusable calibration {args.calibration}: "
                                        f"{type(exc).__name__}: {exc}") from exc
@@ -263,7 +263,7 @@ def run(args: argparse.Namespace, report: Reporter) -> None:
 
         with stages.measure("contacts"):
             result = read_match(saved_slices(plan, store, stages, report), args.start,
-                                (metadata.width, metadata.height), calibration.points, model)
+                                (metadata.width, metadata.height), calibration, model)
             measured = describe(result, metadata.fps, metadata.height)
 
         analysed = len(result.frames)

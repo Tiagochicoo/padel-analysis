@@ -31,7 +31,7 @@ ANSWER_OF_LABEL = {label: answer for answer, label in LABEL_OF_ANSWER.items()}
 def load(match: str, start: int, tag: str) -> dict:
     analysis = pickle.loads(Path(minutes.analysis(match, start, tag)).read_bytes())
     path, shown, events, pose = build_events(
-        analysis, Calibration.load(minutes.calibration(match)).points
+        analysis, Calibration.load(minutes.calibration(match))
     )
     features, material = frame_features(
         analysis, path, shown, events, pose, court_surfaces(Court())

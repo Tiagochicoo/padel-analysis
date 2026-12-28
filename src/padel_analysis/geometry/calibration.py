@@ -10,6 +10,7 @@ from typing import Protocol
 
 import numpy as np
 
+from .lens import Lens
 from .projector import CourtProjector, ReprojectionError
 
 
@@ -38,6 +39,8 @@ class Calibration:
     projector: CourtProjector = field(compare=False)
     error: ReprojectionError | None = None
     n_control_points: int = 0
+    lens: Lens | None = None
+    """The distortion of the camera; None treats it as a perfect lens."""
 
     def save(self, path: Path) -> None:
         payload = {
@@ -52,6 +55,8 @@ class Calibration:
                 for p in self.points
             ]
         }
+        if self.lens is not None:
+            payload["lens"] = self.lens.to_json()
         Path(path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     @classmethod
@@ -67,7 +72,8 @@ class Calibration:
             )
             for entry in payload["points"]
         ]
-        return calibration_from_points(points)
+        lens = payload.get("lens")
+        return calibration_from_points(points, None if lens is None else Lens.from_json(lens))
 
 
 class Calibrator(Protocol):
@@ -76,7 +82,9 @@ class Calibrator(Protocol):
     def calibrate(self, frame: np.ndarray) -> Calibration: ...
 
 
-def calibration_from_points(points: list[CalibrationPoint]) -> Calibration:
+def calibration_from_points(
+    points: list[CalibrationPoint], lens: Lens | None = None
+) -> Calibration:
     """Fit a projector on the non-control points and measure it on the control ones.
 
     Points above the ground take no part in either: a homography maps one plane only.
@@ -91,6 +99,7 @@ def calibration_from_points(points: list[CalibrationPoint]) -> Calibration:
     projector = CourtProjector.from_correspondences(
         np.array([p.court_xy for p in fit], dtype=np.float64),
         np.array([p.image_xy for p in fit], dtype=np.float64),
+        lens,
     )
 
     error = None
@@ -105,4 +114,5 @@ def calibration_from_points(points: list[CalibrationPoint]) -> Calibration:
         projector=projector,
         error=error,
         n_control_points=len(control),
+        lens=lens,
     )

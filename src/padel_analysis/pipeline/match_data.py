@@ -91,7 +91,7 @@ def tracked_frames(slices: Iterable[dict]) -> Iterator[tuple[int, dict]]:
 
 
 def read_match(
-    slices: Iterable[dict], start: int, size: tuple[int, int], points: list, model,
+    slices: Iterable[dict], start: int, size: tuple[int, int], calibration, model,
     window: int = WINDOW, context: int = CONTEXT,
 ) -> MatchResult:
     """Return the players, the ball and the contacts of a video from its slices.
@@ -100,7 +100,7 @@ def read_match(
         slices: saved analyses in order, each frame holding its "observations".
         start: first frame analysed.
         size: (width, height) of the video.
-        points: the calibration points.
+        calibration: the calibration, or its points alone for a perfect lens.
     """
     result = MatchResult()
     model = _Remembering(model)
@@ -115,7 +115,7 @@ def read_match(
         low, high = min(inside), max(inside)
         analysis = {"start": low, "stop": high, "size": size,
                     "frames": {f: held[f] for f in inside}}
-        _, shown, events, _ = learned_events(analysis, points, model)
+        _, shown, events, _ = learned_events(analysis, calibration, model)
         for event in events:
             if not first <= event.frame <= last or event.frame not in held:
                 continue

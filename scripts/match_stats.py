@@ -102,7 +102,7 @@ def contacts(match: str, frames: dict, whole: dict, model_path: Path) -> list:
     if cached.exists():
         return pickle.loads(cached.read_bytes())
     model = ContactModel.load(model_path)
-    points = Calibration.load(minutes.calibration(match)).points
+    calibration = Calibration.load(minutes.calibration(match))
     events = []
     for path in chunk_paths(match):
         analysis = pickle.loads(path.read_bytes())
@@ -113,7 +113,7 @@ def contacts(match: str, frames: dict, whole: dict, model_path: Path) -> list:
             data["positions"] = {slot: tuple(float(v) for v in obs[i].court_xy)
                                  for slot, i in assignment.items() if i < len(obs)}
         analysis["stop"] = max(analysis["frames"])
-        events += learned_events(analysis, points, model)[2]
+        events += learned_events(analysis, calibration, model)[2]
         print(f"  contacts {path.name}: {len(events)}", flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
     cached.write_bytes(pickle.dumps(events))

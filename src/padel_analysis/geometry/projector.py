@@ -1,12 +1,16 @@
 """Bidirectional mapping between image pixels and court coordinates.
 
-A plane-to-plane homography: only valid for points on the court surface.
+A plane-to-plane homography: only valid for points on the court surface. With a lens, it
+is fitted and applied on undistorted pixels; the pixels given and returned stay those of
+the video.
 """
 
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
+from .lens import Lens
 
 
 @dataclass(frozen=True)
@@ -22,7 +26,8 @@ class ReprojectionError:
 class CourtProjector:
     """Map points between the image plane and the court plane."""
 
-    def __init__(self, court_to_image_matrix: np.ndarray) -> None:
+    def __init__(self, court_to_image_matrix: np.ndarray, lens: Lens | None = None) -> None:
+        self._lens = lens
         self._forward = np.asarray(court_to_image_matrix, dtype=np.float64)
         try:
             self._inverse = np.linalg.inv(self._forward)
@@ -31,30 +36,36 @@ class CourtProjector:
 
     @classmethod
     def from_correspondences(
-        cls, court_points: np.ndarray, image_points: np.ndarray
+        cls, court_points: np.ndarray, image_points: np.ndarray, lens: Lens | None = None
     ) -> "CourtProjector":
         """Fit a homography mapping court coordinates to image pixels.
 
         Args:
             court_points: array of shape (N, 2), N >= 4, in metres.
-            image_points: array of shape (N, 2), the matching pixels.
+            image_points: array of shape (N, 2), the matching pixels of the video.
+            lens: the distortion of the camera, ignored when not given.
         """
         court = np.asarray(court_points, dtype=np.float64)
         image = np.asarray(image_points, dtype=np.float64)
         if court.shape != image.shape or court.shape[0] < 4:
             raise ValueError("need at least 4 matching point pairs")
 
+        if lens is not None:
+            image = lens.undistort(image)
         matrix, _ = cv2.findHomography(court, image, method=0)
         if matrix is None or not np.isfinite(matrix).all():
             raise ValueError("homography could not be estimated from these points")
         if abs(np.linalg.det(matrix)) < 1e-12:
             raise ValueError("homography is degenerate")
-        return cls(matrix)
+        return cls(matrix, lens)
 
     def court_to_image(self, points: np.ndarray) -> np.ndarray:
-        return self._apply(self._forward, points)
+        image = self._apply(self._forward, points)
+        return image if self._lens is None else self._lens.distort(image)
 
     def image_to_court(self, points: np.ndarray) -> np.ndarray:
+        if self._lens is not None:
+            points = self._lens.undistort(points)
         return self._apply(self._inverse, points)
 
     def reprojection_error(

@@ -176,11 +176,12 @@ def retrack(analysis: dict, video: Path, calibration: Calibration) -> dict:
 
 
 def build_events(
-    analysis: dict, calibration_points: list, threshold: float = 0.7, min_run: int = 8
+    analysis: dict, calibration, threshold: float = 0.7, min_run: int = 8
 ) -> tuple[dict, dict, list[ContactEvent], object]:
     """Return the displayed ball path and the contacts shown on it, from a saved analysis.
 
     Kept apart from the drawing so the measurement scripts score what the video shows.
+    `calibration` is a `Calibration`, or its points alone for a lens without distortion.
     """
     court = Court()
     frames = analysis["frames"]
@@ -195,7 +196,7 @@ def build_events(
     # for display only: confidence, then removal of isolated outliers
     shown = despike(confident_path(path, scores, threshold, min_run))
 
-    pose = pose_from_calibration(calibration_points, analysis["size"])
+    pose = pose_from_calibration(calibration, analysis["size"])
     surfaces = court_surfaces(court)
     events: list[ContactEvent] = []
     # contacts are searched on a smoothed trajectory: every zigzag of the raw path
@@ -243,7 +244,7 @@ LABEL_OF_ANSWER = {"raquette": "RAQUETTE", "sol": "SOL", "verre": "VITRE",
 
 
 def learned_events(
-    analysis: dict, calibration_points: list, model, threshold: float = 0.7,
+    analysis: dict, calibration, model, threshold: float = 0.7,
     whole_zone: bool = True, infer_walls: bool = True,
 ) -> tuple[dict, dict, list[ContactEvent], object]:
     """Return the same as `build_events`, with the contacts decided by a trained model.
@@ -252,7 +253,7 @@ def learned_events(
     """
     from .contact.learned import decode, frame_features
 
-    path, shown, rule_events, pose = build_events(analysis, calibration_points)
+    path, shown, rule_events, pose = build_events(analysis, calibration)
     court = Court()
     surfaces = court_surfaces(court)
     features, material = frame_features(analysis, path, shown, rule_events, pose, surfaces)
@@ -423,16 +424,16 @@ def main() -> None:
         analysis = analyse(args)
         saved.write_bytes(pickle.dumps(analysis))
 
-    points = Calibration.load(args.calibration).points
+    calibration = Calibration.load(args.calibration)
     if args.contact_model is not None:
         from .contact.learned import ContactModel
 
         path, shown, events, pose = learned_events(
-            analysis, points, ContactModel.load(args.contact_model),
+            analysis, calibration, ContactModel.load(args.contact_model),
             whole_zone=not args.impact_patch,
         )
     else:
-        path, shown, events, pose = build_events(analysis, points, args.threshold, args.min_run)
+        path, shown, events, pose = build_events(analysis, calibration, args.threshold, args.min_run)
     drawn = smooth_path(shown, cuts=[e.frame for e in events])
     hidden = sum(1 for f in path if path[f] is not None and shown[f] is None)
     print(

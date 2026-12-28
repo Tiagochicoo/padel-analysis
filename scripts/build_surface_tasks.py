@@ -20,19 +20,13 @@ import random
 from collections import Counter
 from pathlib import Path
 
-import numpy as np
-
 from padel_analysis.ball.contacts import find_contacts
 from padel_analysis.contact.surfaces import RACKET, classify
 from padel_analysis.eval.ball_dataset import BallAnnotations
 from padel_analysis.eval.dataset import PoseAnnotations
 from padel_analysis.eval.surface_truth import SurfaceGroundTruth, SurfaceTask
 from padel_analysis.geometry.calibration import Calibration
-from padel_analysis.geometry.camera import (
-    CameraPose,
-    court_surfaces,
-    estimate_intrinsics,
-)
+from padel_analysis.geometry.camera import court_surfaces, pose_from_calibration
 from padel_analysis.geometry.court import Court
 
 LEFT_WRIST, RIGHT_WRIST = 9, 10
@@ -88,12 +82,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    fit = [p for p in Calibration.load(args.calibration).points if not p.is_control]
-    objects = np.array([p.court_xyz for p in fit], dtype=np.float64)
-    pixels = np.array([p.image_xy for p in fit], dtype=np.float64)
-    pose = CameraPose.from_correspondences(
-        objects, pixels, estimate_intrinsics(objects, pixels, (args.width, args.height))
-    )
+    pose = pose_from_calibration(Calibration.load(args.calibration), (args.width, args.height))
     surfaces = court_surfaces(Court())
 
     centres = BallAnnotations.load(args.annotations).centres()

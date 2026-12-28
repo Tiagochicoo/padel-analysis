@@ -1,7 +1,8 @@
 """Whether a calibration can be trusted for a video, before hours are spent on it.
 
 A point clicked off the screen was extrapolated, not seen: it constrains the fit with
-no evidence. Nothing is refitted here; lens distortion is not modelled.
+no evidence. Nothing is refitted here; lens distortion is only modelled when the
+calibration says so.
 """
 
 from collections.abc import Sequence
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .calibration import CalibrationPoint, calibration_from_points
+from .calibration import Calibration, CalibrationPoint, calibration_from_points
 from .camera import pose_from_calibration
 
 MIN_VISIBLE_GROUND = 6
@@ -43,14 +44,17 @@ class CalibrationCheck:
 
 
 def check_calibration(
-    points: Sequence[CalibrationPoint], image_size: tuple[int, int]
+    calibration: Calibration | Sequence[CalibrationPoint], image_size: tuple[int, int]
 ) -> CalibrationCheck:
     """Check a calibration against the size of the video it will be used on.
 
     Raises:
-        ValueError: when no ground plane or no camera pose can be fitted.
+        ValueError: when no ground plane or no camera pose can be fitted, or when the lens does
+            not fit the video.
     """
     width, height = image_size
+    known = isinstance(calibration, Calibration)
+    points = calibration.points if known else list(calibration)
     if not all(np.isfinite([*p.image_xy, *p.court_xyz]).all() for p in points):
         raise ValueError("a calibration point is not a finite number")
 
@@ -58,8 +62,12 @@ def check_calibration(
         x, y = point.image_xy
         return 0 <= x < width and 0 <= y < height
 
-    projector = calibration_from_points(list(points)).projector
-    pose = pose_from_calibration(points, image_size)
+    if not known:
+        calibration = calibration_from_points(points)
+    if calibration.lens is not None:
+        calibration.lens.check(image_size)
+    projector = calibration.projector
+    pose = pose_from_calibration(calibration, image_size)
     if not (np.isfinite(pose.translation).all() and np.isfinite(pose.rotation).all()):
         raise ValueError("camera pose could not be estimated from these points")
 

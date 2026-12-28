@@ -63,7 +63,7 @@ def main() -> None:
     frames, start, stop = analysis["frames"], analysis["start"], analysis["stop"]
     marks = ContactMarks.load(args.marks).marks
     truth_ball = BallAnnotations.load(args.annotations).centres()
-    pose = pose_from_calibration(Calibration.load(args.calibration).points, analysis["size"])
+    pose = pose_from_calibration(Calibration.load(args.calibration), analysis["size"])
     surfaces = court_surfaces(Court())
     raw = {f: v["raw"] for f, v in frames.items()}
 
@@ -80,7 +80,7 @@ def main() -> None:
             pose, surfaces, True),
         "demo actuelle": {
             e.frame: ANSWER_OF_LABEL[e.label]
-            for e in build_events(analysis, Calibration.load(args.calibration).points)[2]
+            for e in build_events(analysis, Calibration.load(args.calibration))[2]
         },
     }
 

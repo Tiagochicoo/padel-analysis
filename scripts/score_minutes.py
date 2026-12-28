@@ -29,11 +29,11 @@ def score(chosen, tag, model=None):
     found = missed = invented = right = shown = real = 0
     for match, start in chosen:
         analysis = pickle.loads(Path(minutes.analysis(match, start, tag)).read_bytes())
-        points = Calibration.load(minutes.calibration(match)).points
+        calibration = Calibration.load(minutes.calibration(match))
         if model is None:
-            events = build_events(analysis, points)[2]
+            events = build_events(analysis, calibration)[2]
         else:
-            events = learned_events(analysis, points, model)[2]
+            events = learned_events(analysis, calibration, model)[2]
         detected = {e.frame: ANSWER_OF_LABEL[e.label] for e in events}
         truth = ContactMarks.load(minutes.marks(match, start)).marks
         m = match_contacts(detected, truth, 3)

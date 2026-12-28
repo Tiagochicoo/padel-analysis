@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from padel_analysis.geometry.calibration import Calibration
-from padel_analysis.geometry.camera import CameraPose, estimate_intrinsics
+from padel_analysis.geometry.camera import pose_from_calibration
 
 
 def main() -> None:
@@ -22,7 +22,8 @@ def main() -> None:
     parser.add_argument("--height", type=int, default=1080)
     args = parser.parse_args()
 
-    points = Calibration.load(args.calibration).points
+    calibration = Calibration.load(args.calibration)
+    points = calibration.points
     fit = [p for p in points if not p.is_control]
     control = [p for p in points if p.is_control]
 
@@ -34,12 +35,11 @@ def main() -> None:
             "direction would be free and the pose would mean nothing"
         )
 
-    intrinsics = estimate_intrinsics(objects, pixels, (args.width, args.height))
-    pose = CameraPose.from_correspondences(objects, pixels, intrinsics)
+    pose = pose_from_calibration(calibration, (args.width, args.height))
     centre = pose.camera_centre
     fitted = float(np.sqrt(((pose.project(objects) - pixels) ** 2).sum(axis=1).mean()))
 
-    print(f"focal length      : {intrinsics[0, 0]:.0f} px")
+    print(f"focal length      : {pose.intrinsics[0, 0]:.0f} px")
     print(
         f"camera, on court : x={centre[0]:+.2f}  y={centre[1]:+.2f}  "
         f"z={centre[2]:+.2f} m"

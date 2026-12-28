@@ -10,7 +10,9 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .calibration import Calibration
 from .court import Court
+from .lens import Lens
 
 GLASS = "verre"
 MESH = "grillage"
@@ -79,6 +81,8 @@ class CameraPose:
     rotation: np.ndarray
     translation: np.ndarray
     intrinsics: np.ndarray
+    lens: Lens | None = None
+    """Converts between the pixels of the video and those `intrinsics` describes."""
 
     @property
     def camera_centre(self) -> np.ndarray:
@@ -91,6 +95,7 @@ class CameraPose:
         object_points: np.ndarray,
         image_points: np.ndarray,
         intrinsics: np.ndarray,
+        lens: Lens | None = None,
     ) -> "CameraPose":
         """Recover the pose from 3D court points and their pixels.
 
@@ -100,6 +105,8 @@ class CameraPose:
         images = np.asarray(image_points, dtype=np.float64).reshape(-1, 1, 2)
         if objects.shape[0] < 6:
             raise ValueError("need at least 6 point pairs, including off-ground points")
+        if lens is not None:
+            images = lens.undistort(images).reshape(-1, 1, 2)
 
         ok, rvec, tvec = cv2.solvePnP(
             objects,
@@ -116,10 +123,13 @@ class CameraPose:
             rotation=rotation,
             translation=tvec.reshape(3),
             intrinsics=np.asarray(intrinsics, dtype=np.float64),
+            lens=lens,
         )
 
     def ray(self, pixel: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
         """Return the camera centre and a unit direction through `pixel`, in court coordinates."""
+        if self.lens is not None:
+            pixel = self.lens.undistort(pixel)[0]
         homogeneous = np.array([pixel[0], pixel[1], 1.0], dtype=np.float64)
         direction = self.rotation.T @ (np.linalg.inv(self.intrinsics) @ homogeneous)
         return self.camera_centre, direction / np.linalg.norm(direction)
@@ -129,7 +139,8 @@ class CameraPose:
         pts = np.asarray(points_3d, dtype=np.float64).reshape(-1, 1, 3)
         rvec, _ = cv2.Rodrigues(self.rotation)
         projected, _ = cv2.projectPoints(pts, rvec, self.translation, self.intrinsics, None)
-        return projected.reshape(-1, 2)
+        projected = projected.reshape(-1, 2)
+        return projected if self.lens is None else self.lens.distort(projected)
 
 
 def court_surfaces(court: Court) -> list[Surface]:
@@ -200,7 +211,8 @@ def estimate_intrinsics(
 ) -> np.ndarray:
     """Return the intrinsics whose focal length reprojects these correspondences best.
 
-    The principal point is assumed at the image centre and distortion ignored.
+    The principal point is assumed at the image centre, without distortion: a calibration
+    that knows its lens brings its own intrinsics and does not come here.
 
     Args:
         object_points: 3D court points, including some off the ground.
@@ -233,17 +245,27 @@ def estimate_intrinsics(
     return best[1]
 
 
-def pose_from_calibration(points: Sequence, image_size: tuple[int, int]) -> CameraPose:
+def pose_from_calibration(
+    calibration: Calibration | Sequence, image_size: tuple[int, int]
+) -> CameraPose:
     """Return the camera pose fitted on a calibration's non-control points.
+
+    Args:
+        calibration: the calibration, or bare points for a lens without distortion.
 
     Raises:
         ValueError: when every fitting point sits on the ground.
     """
+    points, lens = calibration, None
+    if isinstance(calibration, Calibration):
+        points, lens = calibration.points, calibration.lens
     fit = [p for p in points if not p.is_control]
     objects = np.array([p.court_xyz for p in fit], dtype=np.float64)
     pixels = np.array([p.image_xy for p in fit], dtype=np.float64)
     if not (objects[:, 2] > 0).any():
         raise ValueError("a camera pose needs fitting points above the ground")
+    if lens is not None:
+        return CameraPose.from_correspondences(objects, pixels, lens.intrinsics, lens)
     return CameraPose.from_correspondences(
         objects, pixels, estimate_intrinsics(objects, pixels, image_size)
     )
