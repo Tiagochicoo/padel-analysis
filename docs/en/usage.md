@@ -39,6 +39,29 @@ references above the ground; those of the camera of the two finals are added wit
 python scripts/check_camera_pose.py --calibration ground_truth/calibrations/<name>.json
 ```
 
+### Lens distortion
+
+A wide lens bends straight lines, and players near the edges are then placed wrongly. When
+the camera's distortion is known, add it to the calibration file; the points stay as clicked
+on the picture:
+
+```json
+{
+  "points": ["..."],
+  "lens": {
+    "model": "brown", "size": [1920, 1080],
+    "focal": [1400.0, 1398.0], "centre": [955.0, 541.0],
+    "k1": -0.28, "k2": 0.07, "p1": 0.001, "p2": -0.001
+  }
+}
+```
+
+`brown` takes the matrix and the first four coefficients of `cv2.calibrateCamera`, fitted
+with `cv2.CALIB_FIX_K3`; `fisheye` takes `k1` to `k4` from `cv2.fisheye.calibrate`. The two
+are not interchangeable. The focal length then comes from the lens instead of being
+estimated. A lens measured at another picture size, or that cannot be inverted over the whole
+picture, is refused. A file without `lens` gives the same numbers as before.
+
 ## The statistics video
 
 The main demonstration: the rally, and beside it a panel that moves with the play
