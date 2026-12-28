@@ -7,59 +7,24 @@ minutes, then read from a cache.
 """
 
 import hashlib
-import importlib
-import importlib.util
-import io
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 import torch
 
-from ..io.atomic import write_bytes_atomically
+from .tensorrt_build import tensorrt
 
 RECIPE = 1
 """To increase whenever the export or the build options change."""
 OPSET = 17
-OLDEST = 11
-
-
-def tensorrt():
-    """Return the TensorRT module, also found where JetPack installs it.
-
-    Raises:
-        RuntimeError: when it is missing or too old.
-    """
-    try:
-        module = importlib.import_module("tensorrt")
-    except ImportError:
-        module = _system_tensorrt()
-    if int(module.__version__.split(".")[0]) < OLDEST:
-        raise RuntimeError(f"TensorRT {module.__version__} is too old, {OLDEST} is needed")
-    return module
-
-
-def _system_tensorrt():
-    """Load the system's bindings alone: a virtual environment does not see them, and
-    showing it the whole system folder would change its other packages."""
-    version = f"{sys.version_info.major}.{sys.version_info.minor}"
-    for folder in (f"python{version}", "python3"):
-        package = Path("/usr/lib") / folder / "dist-packages/tensorrt"
-        if (package / "__init__.py").exists():
-            spec = importlib.util.spec_from_file_location(
-                "tensorrt", package / "__init__.py", submodule_search_locations=[str(package)])
-            module = importlib.util.module_from_spec(spec)
-            sys.modules["tensorrt"] = module
-            try:
-                spec.loader.exec_module(module)
-            except BaseException:
-                del sys.modules["tensorrt"]
-                raise
-            return module
-    raise RuntimeError("TensorRT is not installed for this Python")
+LEVEL = 3
+"""TensorRT's own default effort; less compiles faster and may run slower."""
 
 
 def default_cache() -> Path:
@@ -75,29 +40,29 @@ def engine_path(folder: Path, name: str, **identity) -> Path:
     return Path(folder) / f"{name}-{digest[:16]}.engine"
 
 
-def build(network: torch.nn.Module, example: torch.Tensor, outputs: list[str],
+def build(network: torch.nn.Module, shape: tuple[int, ...], outputs: list[str],
           path: Path) -> None:
-    """Compile the network, in the precision it is in, for inputs shaped like the example."""
-    trt = tensorrt()
+    """Compile a half-precision network for inputs of that shape.
+
+    Raises:
+        RuntimeError: when the network cannot be compiled, for lack of memory for instance.
+    """
     print(f"compiling {path.name} with TensorRT, once: this takes minutes", file=sys.stderr,
           flush=True)
     began = time.perf_counter()
-    model = io.BytesIO()
-    with torch.no_grad():
-        # the exporter based on torch.export needs onnxscript, which JetPack lacks
-        torch.onnx.export(network, (example,), model, input_names=["input"],
-                          output_names=outputs, opset_version=OPSET, dynamo=False)
-    logger = trt.Logger(trt.Logger.ERROR)
-    builder = trt.Builder(logger)
-    graph = builder.create_network()
-    parser = trt.OnnxParser(graph, logger)
-    if not parser.parse(model.getvalue()):
-        raise RuntimeError("TensorRT cannot read the network: "
-                           + "; ".join(str(parser.get_error(i)) for i in range(parser.num_errors)))
-    engine = builder.build_serialized_network(graph, builder.create_builder_config())
-    if engine is None:
-        raise RuntimeError("TensorRT could not compile the network")
-    write_bytes_atomically(path, bytes(engine))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+        model = Path(scratch) / "model.onnx"
+        with torch.no_grad():
+            # the exporter based on torch.export needs onnxscript, which JetPack lacks
+            torch.onnx.export(network, (torch.zeros(shape, dtype=torch.float16),), str(model),
+                              input_names=["input"], output_names=outputs,
+                              opset_version=OPSET, dynamo=False)
+        done = subprocess.run([sys.executable, "-m", f"{__package__}.tensorrt_build",
+                               str(model), str(path), str(LEVEL)], stdout=sys.stderr, check=False)
+    if done.returncode or not path.exists():
+        raise RuntimeError(f"compiling {path.name} failed (exit code {done.returncode}): it needs "
+                           "several gigabytes of free memory, so close other programs")
     print(f"compiled in {time.perf_counter() - began:.0f} s", file=sys.stderr, flush=True)
 
 
@@ -136,12 +101,11 @@ def load_or_build(folder: Path, name: str, outputs: list[str], example_shape: tu
     """Return the engine from the cache, compiled first when it is not there.
 
     Args:
-        network: returns the half-precision network, only called when compiling.
+        network: returns the half-precision network on the processor, only called when
+            compiling: the card and the processor share one memory on a Jetson.
         identity: what else the engine depends on, such as the digest of the weights.
     """
     path = engine_path(folder, name, shape=list(example_shape), **identity)
     if not path.exists():
-        example = torch.zeros(example_shape, dtype=torch.float16, device="cuda")
-        build(network(), example, outputs, path)
-        torch.cuda.empty_cache()
+        build(network(), example_shape, outputs, path)
     return Engine(path, outputs)

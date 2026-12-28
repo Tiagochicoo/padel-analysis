@@ -174,9 +174,8 @@ class PoseDetector:
         if shape not in self._ready:
             self._ready[shape] = load_or_build(
                 self._engines or default_cache(), "pose", RawPose.OUTPUTS, shape,
-                lambda: self._network.to(self._device).half(),
+                self._network.half,
                 weights=sha256_of(self._weights), ultralytics=ultralytics.__version__)
-            self._network.to("cpu")
         return self._ready[shape]
 
     @staticmethod

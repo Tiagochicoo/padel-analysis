@@ -146,9 +146,10 @@ class NetCandidates:
         self.suppression = suppression
         self.limit = limit
         self.device = device if torch.cuda.is_available() else "cpu"
-        self.net = BallHeatmapNet(width=width).to(self.device).eval()
+        home = "cpu" if backend == TENSORRT else self.device
+        self.net = BallHeatmapNet(width=width).to(home).eval()
         self.net.load_state_dict(
-            torch.load(Path(weights), map_location=self.device, weights_only=True)
+            torch.load(Path(weights), map_location=home, weights_only=True)
         )
         self.net.requires_grad_(False)
         self._backend = backend
@@ -165,7 +166,6 @@ class NetCandidates:
             self._engine = load_or_build(
                 engines or default_cache(), "ball", ["heatmap"], (1, 9, size[1], size[0]),
                 lambda: self.net, weights=sha256_of(Path(weights)), width=width)
-            self.net.to("cpu")
 
     def frames_needed(self, index: int) -> list[int]:
         return stacked_indices(index, self.spacing)
