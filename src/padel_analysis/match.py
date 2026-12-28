@@ -200,9 +200,11 @@ def detect(args, plan, store: SliceStore, report: Reporter) -> None:
                     done=ready + fresh, total=total)
 
 
-def saved_slices(plan, store: SliceStore, seconds: StageTimer):
+def saved_slices(plan, store: SliceStore, seconds: StageTimer, report: Reporter):
     """Yield the saved analyses in order, adding up the time each one took."""
+    total = sum(count for _, count in plan)
     for start, _ in plan:
+        report.emit("progress", stage="contacts", done=start - plan[0][0], total=total, fps=None)
         analysis = store.load(start)
         if analysis is None:
             raise RuntimeError(f"slice {store.path(start)} disappeared or was damaged")
@@ -256,9 +258,8 @@ def run(args: argparse.Namespace, report: Reporter) -> None:
 
         from .pipeline.match_data import describe, read_match
 
-        report.emit("progress", stage="contacts", done=0, total=count, fps=None)
         with stages.measure("contacts"):
-            result = read_match(saved_slices(plan, store, stages), args.start,
+            result = read_match(saved_slices(plan, store, stages, report), args.start,
                                 (metadata.width, metadata.height), calibration.points, model)
             measured = describe(result, metadata.fps, metadata.height)
 

@@ -13,7 +13,7 @@ import numpy as np
 
 from ..analytics.activity import activity_rallies, moving_times
 from ..analytics.live_stats import volley_flags
-from ..analytics.rally import Rally, RallyContact
+from ..analytics.rally import WALLS, Rally, RallyContact
 from ..contact.learned import CLASS_OF_ANSWER
 from ..demo import learned_events
 from ..rallies import ANSWER_OF_LABEL, strikers
@@ -256,13 +256,18 @@ def _place(contact: FoundContact, slot: str | None, positions: dict) -> list[flo
 
 
 def _volleys(contacts: list[FoundContact], ball: dict, fps: float) -> dict[int, bool | None]:
-    """Return whether each stroke of a rally was a volley, None when it cannot be told."""
+    """Return whether each stroke of a rally was a volley, None when it cannot be told.
+
+    The rules want a bounce before a wall: a wall with no bounce means one was missed.
+    """
     rally = Rally(contacts[0].frame, contacts[-1].frame, fps, tuple(
         RallyContact(c.frame, c.kind, c.point, None) for c in contacts))
     flags = volley_flags(rally)
     strikes = [c.frame for c in contacts if c.kind == "raquette"]
+    walls = [c.frame for c in contacts if c.kind in WALLS]
     for before, after in pairwise(strikes):
         seen = sum(f in ball for f in range(before, after))
-        if flags[after] and seen < BALL_SEEN * (after - before):
+        wall = any(before < f < after for f in walls)
+        if flags[after] and (wall or seen < BALL_SEEN * (after - before)):
             flags[after] = None
     return flags

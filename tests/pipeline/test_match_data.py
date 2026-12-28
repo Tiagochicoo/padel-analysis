@@ -73,6 +73,11 @@ def test_a_volley_is_not_claimed_when_the_ball_was_out_of_sight():
     assert _volleys([_contact(30), _contact(70)], ball=ball) == [None, None]
 
 
+def test_a_wall_without_a_bounce_betrays_a_missed_bounce():
+    wall = _contact(50, "verre", (0.0, 10.0, 1.0))
+    assert _volleys([_contact(30), wall, _contact(70)]) == [None, None]
+
+
 def test_a_stroke_outside_any_rally_is_not_told_volley_or_not():
     assert _volleys([_contact(30)]) == [None]
 
