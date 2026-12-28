@@ -247,6 +247,8 @@ def learned_events(
             continue
         label = LABEL_OF_ANSWER[answer]
         if label == "RAQUETTE":
+            if frame not in frames:
+                continue
             box = hitter_box(ball, frames[frame]["people"])
             events.append(ContactEvent(frame, label, ball, None, box))
             continue
@@ -273,7 +275,7 @@ def with_inferred_walls(answers: dict[int, str], probabilities: np.ndarray, mate
     players = strikers(frames, [(frame, hitter_box(balls[frame], frames[frame]["people"]),
                                  balls[frame])
                                 for frame, answer in answers.items()
-                                if answer == "raquette" and balls[frame] is not None])
+                                if answer == "raquette" and balls[frame] is not None and frame in frames])
     touches = []
     for frame, answer in sorted(answers.items()):
         ball = balls[frame]

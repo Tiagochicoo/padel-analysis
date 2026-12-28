@@ -80,14 +80,17 @@ def frame_features(
         score = scores.get(frame)
         row += [score if score is not None else 0.0]
         row += [gesture_near(players, frame, ball) / 20 if ball else 0.0]
-        wrists = frames[frame]["wrists"]
+        # The ball net needs SPACING frames of context, so the last few frames of a
+        # clip that ends exactly at --frames are absent. Treat them as empty.
+        frame_data = frames.get(frame) or {"wrists": [], "people": [], "raw": []}
+        wrists = frame_data["wrists"]
         nearest = min((math.dist(ball, w) for w in wrists), default=300.0) if ball else 300.0
         row += [min(nearest / 100, 3.0)]
-        row += _height_by_player(ball, frames[frame]["people"])
+        row += _height_by_player(ball, frame_data["people"])
         wall, cues = _geometry(ball, pose, surfaces)
         row += cues
-        row += _candidates(ball, frames[frame]["raw"], smooth.get(frame - 1))
-        row += _skeleton(ball, frames[frame]["people"], height)
+        row += _candidates(ball, frame_data["raw"], smooth.get(frame - 1))
+        row += _skeleton(ball, frame_data["people"], height)
         row += [rule.get(frame) == label for label in RULE_LABELS]
         rows.append(row)
         material.append(wall)

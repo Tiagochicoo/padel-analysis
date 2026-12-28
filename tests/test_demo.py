@@ -146,3 +146,26 @@ def test_the_demo_is_rendered_again_from_a_saved_analysis(tmp_path, monkeypatch,
     demo.main()
     assert _frames_of(out) == (SCENE_FRAMES, (1920, 1080))
     assert "contacts shown" in capsys.readouterr().out
+
+
+class _SureEverywhere:
+    """A contact model that sees a strike on the first frame the ball net could not read."""
+
+    def probabilities(self, features):
+        probabilities = np.zeros((features.shape[0], 5))
+        probabilities[:, 0] = 1.0
+        probabilities[-demo.SPACING] = (0.05, 0.95, 0.0, 0.0, 0.0)
+        return probabilities
+
+
+def test_a_clip_whose_last_frames_were_never_analysed_still_gives_its_contacts(
+        scene, synthetic_pose):
+    """The ball net needs look-ahead: a range ending with the video lacks its last frames."""
+    _, calibration_path, detections = scene
+    analysis = _analysis(synthetic_pose[0], detections)
+    for frame in range(SCENE_FRAMES - demo.SPACING, SCENE_FRAMES):
+        del analysis["frames"][frame]
+    points = Calibration.load(calibration_path).points
+    # the strike decoded on a missing frame has no striker to show: it is left out
+    _, _, events, _ = demo.learned_events(analysis, points, _SureEverywhere())
+    assert all(e.frame in analysis["frames"] for e in events)
