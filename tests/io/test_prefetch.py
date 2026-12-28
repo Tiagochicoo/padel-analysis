@@ -52,3 +52,19 @@ def test_leaving_early_stops_the_producer():
         next(ahead)
         raise KeyboardInterrupt
     assert threading.active_count() == before
+
+
+def test_two_stages_can_follow_each_other_and_stop_together():
+    before = threading.active_count()
+    with prefetched(range(10**9), 2) as first, prefetched((i * 2 for i in first), 2) as second:
+        assert [next(second) for _ in range(5)] == [0, 2, 4, 6, 8]
+    assert threading.active_count() == before
+
+    def broken():
+        yield 1
+        raise OSError("unreadable frame")
+
+    with prefetched(broken(), 2) as first, prefetched((i for i in first), 2) as second:
+        assert next(second) == 1
+        with pytest.raises(OSError, match="unreadable frame"):
+            next(second)

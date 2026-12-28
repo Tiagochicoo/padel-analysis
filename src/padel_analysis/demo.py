@@ -53,7 +53,7 @@ from .tracking.court_constraint import CourtObservation, CourtSlotTracker
 
 SPACING = 3
 READ_AHEAD = 4
-"""Frames decoded in advance, some 12 MB each at 1080 lines."""
+"""Frames decoded in advance, then resized in advance: some 20 MB for each at 1080 lines."""
 GESTURE_SPEED = 8.0
 STRIKE_SPEED = 20.0
 CONTACT_SPAN = 3
@@ -82,8 +82,8 @@ def analyse(
 ) -> dict:
     """Run the first pass: what the drawing needs, frame by frame, then the ball path.
 
-    Frames are read and resized in another thread, and each frame's networks run while
-    the answers for the frame before are read.
+    Frames are read in one thread and resized in another, and each frame's networks run
+    while the answers for the frame before are read.
 
     Args:
         detector, finder: the player detector and the ball net, when already loaded.
@@ -117,10 +117,8 @@ def analyse(
     for_ball: dict[int, object] = {}
     people = _People(detector, for_pose, pose_every)
 
-    def prepared(source: VideoSource):
-        for index, frame in source.iter_frames(
-            start=max(0, start - SPACING), stop=stop + SPACING + 1
-        ):
+    def prepared(decoded):
+        for index, frame in decoded:
             yield (index, frame, detector.prepare(frame) if index % pose_every == 0 else None,
                    finder.prepare(frame))
 
@@ -161,7 +159,9 @@ def analyse(
     with VideoSource(args.video) as source:
         size = (source.metadata.width, source.metadata.height)
         waiting = None
-        with prefetched(prepared(source), READ_AHEAD) as items:
+        reading = source.iter_frames(start=max(0, start - SPACING), stop=stop + SPACING + 1)
+        with (prefetched(reading, READ_AHEAD) as decoded,
+              prefetched(prepared(decoded), READ_AHEAD) as items):
             for index, frame, pose_input, ball_input in stages.over("decode", items):
                 pictures[index], for_ball[index] = frame, ball_input
                 if pose_input is not None:
