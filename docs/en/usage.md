@@ -76,6 +76,36 @@ python scripts/match_stats.py --match FinalF --contact-model weights/contact_net
 The figures of the report are rebuilt with `scripts/make_figures.py`, which reads
 `outputs/match_stats/`.
 
+## Any recorded match, as data
+
+One command analyses a video from a fixed camera and writes `DIR/match_data.json`:
+players in metres, contacts, rallies. It needs neither a scoreboard nor broadcast cuts.
+
+```bash
+python -m padel_analysis.match --video <video.mp4> --calibration <court.json> --out DIR
+```
+
+The detections are saved every 1,800 frames: after an interruption, the same command
+resumes. Slices made with another video, calibration, detection weights or setting are
+refused (exit code 4) unless `--restart` discards them. A calibration with fewer than six
+visible ground points is refused (exit code 3) unless `--allow-poor-calibration` is given.
+Standard output is one JSON object per line; `python -m padel_analysis.match --help` lists
+the exit codes. `DIR/run.json` holds the time spent per stage and the warnings.
+
+What to know before using the numbers:
+
+- `null` means unknown. An empty `contacts` list means that none was found, not that none
+  happened: check `calibration.warnings` first.
+- Rally thresholds are provisional, no club footage being annotated. A server bouncing
+  the ball opens the rally early, and a point with a single detected stroke is missed.
+- `court_xy` of a stroke is where the striker stands; of a wall contact, it drops the height.
+- A contact's `confidence` is the raw score of the network, not a measured probability.
+- "left" is x < 0, as seen by the camera, for both halves. The name is settled once for the
+  video and then follows the same track; players who change ends change slots.
+- Times are frame number over the average frame rate: a variable-rate video drifts.
+- The networks were trained at 30 frames per second, and a warning is given far from it.
+- The last three frames of the video are never analysed.
+
 ## The full pipeline and the annotated video
 
 Annotated video with a minimap, and positions written to a cache:

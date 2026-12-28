@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `python -m padel_analysis.match`: a resumable analysis of any fixed-camera video, written
+  as `match_data.json`, with rallies found from activity and a check of the calibration.
+- A clip whose last frames were never analysed no longer fails.
+
 ## 1.0.0
 
 First release.
