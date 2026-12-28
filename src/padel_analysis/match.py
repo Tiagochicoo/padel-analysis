@@ -46,6 +46,9 @@ from .io.stage_timer import StageTimer
 from .io.video_source import VideoMetadata, VideoSource
 from .pipeline.slices import FORMAT, OtherRun, SliceStore, sha256_of, slice_ranges
 
+# Where the source of this modified engine is published, as the AGPL asks.
+SOURCE_URL = "https://github.com/Tiagochicoo/padel-analysis/tree/club-engine"
+
 OK, FAILED, BAD_INPUT, BAD_CALIBRATION, OTHER_RUN, INTERRUPTED = 0, 1, 2, 3, 4, 130
 SCHEMA_VERSION = "1.0"
 SLICE_FRAMES = 1800
@@ -96,7 +99,7 @@ def parser() -> argparse.ArgumentParser:
                         help="go on with too few visible points; the output says so")
     result.add_argument("--restart", action="store_true",
                         help="discard the slices already in DIR")
-    result.add_argument("--source-url",
+    result.add_argument("--source-url", default=SOURCE_URL,
                         help="where the source code of this engine is offered")
     return result
 

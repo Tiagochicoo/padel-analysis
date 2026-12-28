@@ -101,7 +101,7 @@ def test_the_output_follows_the_contract(command, capsys):
     assert [c["frame"] for c in data["contacts"]] == [6, 20]
     assert data["contacts"][0]["confidence"] == 0.95
     assert len(data["engine"]["models"][0]["sha256"]) == 64
-    assert data["engine"]["source_url"] is None
+    assert data["engine"]["source_url"] == match.SOURCE_URL
     run = json.loads((command.folder / "out/run.json").read_text())
     assert {"decode", "players", "tracking", "ball", "contacts"} <= set(run["seconds"])
 

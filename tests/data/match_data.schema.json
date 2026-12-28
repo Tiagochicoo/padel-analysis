@@ -1,0 +1,361 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Engine output for one video",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "source_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "sha256"
+            ]
+          }
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "source_url",
+        "models"
+      ]
+    },
+    "video": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filename": {
+          "type": "string"
+        },
+        "fps": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "frame_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duration_s": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "filename",
+        "fps",
+        "frame_count",
+        "width",
+        "height",
+        "duration_s"
+      ]
+    },
+    "calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "points_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "points_off_screen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reprojection_error_px": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "points_used",
+        "points_off_screen",
+        "reprojection_error_px",
+        "warnings"
+      ]
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frames_analysed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "four_players_share": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ball_visible_share": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "frames_analysed",
+        "four_players_share",
+        "ball_visible_share"
+      ]
+    },
+    "tracks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/track"
+      }
+    },
+    "contacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/contact"
+      }
+    },
+    "rallies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rally"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "engine",
+    "video",
+    "calibration",
+    "quality",
+    "tracks",
+    "contacts",
+    "rallies"
+  ],
+  "$defs": {
+    "slot": {
+      "enum": [
+        "near_left",
+        "near_right",
+        "far_left",
+        "far_right"
+      ]
+    },
+    "surface": {
+      "enum": [
+        "racket",
+        "floor",
+        "glass",
+        "mesh",
+        "net"
+      ]
+    },
+    "xy": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "slot": {
+          "$ref": "#/$defs/slot"
+        },
+        "t": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "xy": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/xy"
+          }
+        }
+      },
+      "required": [
+        "slot",
+        "t",
+        "xy"
+      ]
+    },
+    "contact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "t": {
+          "type": "number"
+        },
+        "frame": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "surface": {
+          "$ref": "#/$defs/surface"
+        },
+        "slot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/slot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "court_xy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/xy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_volley": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "t",
+        "frame",
+        "surface",
+        "slot",
+        "court_xy",
+        "is_volley",
+        "confidence"
+      ]
+    },
+    "rally": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "start_s": {
+          "type": "number"
+        },
+        "end_s": {
+          "type": "number"
+        },
+        "contact_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "method": {
+          "enum": [
+            "activity",
+            "broadcast_cuts",
+            "manual"
+          ]
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "start_s",
+        "end_s",
+        "contact_ids",
+        "method",
+        "confidence"
+      ]
+    }
+  }
+}
