@@ -115,6 +115,49 @@ visible ground points is refused (exit code 3) unless `--allow-poor-calibration`
 Standard output is one JSON object per line; `python -m padel_analysis.match --help` lists
 the exit codes. `DIR/run.json` holds the time spent per stage and the warnings.
 
+### Going faster
+
+The default is the reference. These options trade a little of it for speed:
+
+| Option | What it does |
+|---|---|
+| `--backend tensorrt` | Half precision, compiled for the graphics card. Needs TensorRT 11 or later. |
+| `--backend torch-half` | Half precision without compiling. |
+| `--pose-every 2` | Looks for players on every other frame and interpolates between them. |
+| `--pose-size 1280` | A smaller picture for the player network. |
+
+Measured on a Jetson Orin Nano 8 GB, from 1080p files at 30 frames per second. The
+differences are with the default on the same clip, a broadcast rally of 30 seconds with 40
+contacts:
+
+| Setting | Frames per second | 90 minutes at 25 / 30 fps | Median position gap | Four players seen | Contacts kept |
+|---|---|---|---|---|---|
+| before these changes | 5.4 | 7.1 / 8.6 h | 0 | 98.7 % | 40 |
+| default | 9.8 | 4.0 / 4.8 h | 0 (same to the last bit) | 98.7 % | 40 |
+| `torch-half` | 12.1 | 3.3 / 3.9 h | 0.1 cm | 98.7 % | 40 |
+| `tensorrt` | 23 to 26 | 1.8 / 2.2 h | 0.1 cm | 98.7 % | 40 |
+| `tensorrt`, `--pose-every 2` | 31.0 | 1.4 / 1.7 h | 0.5 cm | 99.2 % | 39, one on another surface |
+| `torch-half`, `--pose-size 1280` | 16.2 | 2.6 / 3.2 h | 4.9 cm | 93.5 % | 39, one on another surface |
+
+A few short clips cannot prove the accuracy on another court, camera or light. Before relying
+on a faster setting, run it and the default on a few minutes of your own footage and compare:
+
+```bash
+python scripts/compare_runs.py DIR_OF_THE_DEFAULT DIR_OF_THE_OTHER
+```
+
+On a second clip, from a fixed camera placed low, `--pose-size 1280` lost the far players
+altogether, and `--pose-every 2` moved the ball by more than 10 pixels on 30 frames of 294.
+
+The first run with `tensorrt` compiles the two networks. It took seven minutes on the same
+board and needs about 3 GB of free memory; the engines are then kept in
+`~/.cache/padel-analysis/engines`, or in the folder given with `--engines`. They only serve on
+the card and the TensorRT version they were made with. Only use engines you compiled yourself.
+
+These settings are part of what a slice must match to be reused: resuming with others is
+refused. In `run.json`, the time of a stage is what the main thread spends on it or waiting
+for it; reading, the networks and the rest overlap.
+
 What to know before using the numbers:
 
 - `null` means unknown. An empty `contacts` list means that none was found, not that none
