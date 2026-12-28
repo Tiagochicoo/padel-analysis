@@ -6,6 +6,8 @@
   as `match_data.json`, with rallies found from activity and a check of the calibration.
 - The analysis pass decodes ahead and overlaps the networks with the rest, for the same
   results. `--backend`, `--pose-every` and `--pose-size` go faster and change them slightly.
+- On cameras that show the far players small, the far half is enlarged and read a second time
+  (`--far-players`).
 - A calibration may describe the distortion of the lens.
 - `scripts/compare_runs.py` measures what a setting changes between two runs.
 - A clip whose last frames were never analysed no longer fails.

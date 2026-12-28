@@ -158,6 +158,21 @@ These settings are part of what a slice must match to be reused: resuming with o
 refused. In `run.json`, the time of a stage is what the main thread spends on it or waiting
 for it; reading, the networks and the rest overlap.
 
+### Far players on a wide camera
+
+A wide lens at the end of the court shows the far players a third the size of the near ones,
+too small for the player network. The far half is then cut out of the picture, enlarged and
+read a second time. `--far-players auto`, the default, does so when the calibration puts a
+player at the back of the far half under 80 pixels in the network's picture; `on` and `off`
+decide for it. Broadcast cameras stay above that, and their results do not change.
+
+- It costs a second run of the player network per frame, and with `tensorrt` one more
+  compilation.
+- The far player at the baseline is still missed at times.
+- The network places the ankles a few pixels above the soles. At the far baseline of such a
+  camera a pixel is worth 10 to 30 cm, so positions there can be a metre or more too deep.
+- Someone just outside the side fence can take the place of a player who is not seen.
+
 What to know before using the numbers:
 
 - `null` means unknown. An empty `contacts` list means that none was found, not that none

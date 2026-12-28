@@ -66,7 +66,7 @@ def command(tmp_path, scene, monkeypatch):
     for name in ("ball.pt", "contact.pt", "pose.pt"):
         (tmp_path / name).write_bytes(name.encode())
     detector = FakeDetector(detections)
-    monkeypatch.setattr(match, "load_detectors", lambda args: (detector, FakeFinder()))
+    monkeypatch.setattr(match, "load_detectors", lambda *args: (detector, FakeFinder()))
     monkeypatch.setattr(match, "load_contact_model", lambda path: FakeModel())
 
     def run(capsys, *extra, out="out", video=video, calibration=calibration):
@@ -163,7 +163,7 @@ def test_slices_of_other_settings_are_refused_until_told(command, capsys):
 
 @pytest.mark.parametrize("extra, named", [
     (("--backend", "torch-half"), "backend"), (("--pose-every", "2"), "pose every"),
-    (("--pose-size", "1280"), "pose size")])
+    (("--pose-size", "1280"), "pose size"), (("--far-players", "off"), "far half")])
 def test_slices_of_two_ways_of_detecting_never_mix(command, capsys, extra, named):
     command(capsys)
     code, events = command(capsys, *extra)
@@ -240,7 +240,7 @@ def test_too_few_visible_points_need_the_explicit_flag(command, capsys, scene):
 
 
 def test_an_unexpected_failure_is_reported_as_such(command, capsys, monkeypatch):
-    def broken(args):
+    def broken(*args):
         raise RuntimeError("no memory left")
     monkeypatch.setattr(match, "load_detectors", broken)
     code, events = command(capsys)

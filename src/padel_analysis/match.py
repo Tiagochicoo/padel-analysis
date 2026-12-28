@@ -113,25 +113,48 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--pose-size", type=int, default=POSE_SIZE,
                         help="longest side of the picture the player network reads; below "
                              f"{POSE_SIZE} the far players are missed more often")
+    result.add_argument("--far-players", choices=("auto", "on", "off"), default="auto",
+                        help="read the far half of the court a second time, enlarged; auto does "
+                             "so when the calibration shows its players would be small")
     result.add_argument("--source-url", default=SOURCE_URL,
                         help="where the source code of this engine is offered")
     return result
 
 
-def load_detectors(args: argparse.Namespace):
+def closer_look(args: argparse.Namespace, calibration: Calibration, metadata: VideoMetadata):
+    """Return the part of the picture to read a second time for the far players, or None."""
+    from .perception.far_half import SMALL, far_half, far_player_height
+
+    size = (metadata.width, metadata.height)
+    if args.far_players == "off" or (
+            args.far_players == "auto"
+            and far_player_height(calibration, size, args.pose_size) >= SMALL):
+        return None
+    return far_half(calibration, size)
+
+
+def load_detectors(args: argparse.Namespace, calibration: Calibration, part):
     """Return the player detector and the ball net."""
     from .ball.heatmap_net import NetCandidates
     from .perception.pose_detector import PoseDetector
 
     how = {"backend": args.backend, "engines": args.engines}
-    return (PoseDetector(str(args.pose_weights), imgsz=args.pose_size, **how),
+    detector = PoseDetector(str(args.pose_weights), imgsz=args.pose_size, **how)
+    if part is not None:
+        from .perception.far_half import CloserLook
+        from .perception.ground_point import AnkleMidpoint
+
+        detector = CloserLook(detector, part, calibration, AnkleMidpoint())
+    return (detector,
             NetCandidates(args.weights, spacing=SPACING, **how))
 
 
-def detection_settings(args: argparse.Namespace) -> dict:
+def detection_settings(args: argparse.Namespace, part=None) -> dict:
     """Return the options that change what the detection pass finds."""
     settings = {"backend": args.backend, "pose every": args.pose_every,
-                "pose size": args.pose_size}
+                "pose size": args.pose_size,
+                "far half": None if part is None else [
+                    part.left, part.top, part.right, part.bottom, *part.shape]}
     if args.backend == TENSORRT:
         from .inference.tensorrt_engine import tensorrt
 
@@ -201,7 +224,7 @@ def read_calibration(args: argparse.Namespace, metadata: VideoMetadata, report: 
     return calibration, check
 
 
-def detect(args, plan, store: SliceStore, report: Reporter) -> None:
+def detect(args, plan, store: SliceStore, report: Reporter, calibration, part) -> None:
     """Run the detection pass on every slice not saved yet."""
     done = {start for start, _ in plan if store.load(start) is not None}
     total = sum(count for _, count in plan)
@@ -209,7 +232,7 @@ def detect(args, plan, store: SliceStore, report: Reporter) -> None:
     report.emit("progress", stage="detect", done=ready, total=total, fps=None)
     if len(done) == len(plan):
         return
-    detector, finder = load_detectors(args)
+    detector, finder = load_detectors(args, calibration, part)
     began, fresh = time.perf_counter(), 0
     for start, count in plan:
         if start in done:
@@ -258,6 +281,7 @@ def run(args: argparse.Namespace, report: Reporter) -> None:
     stages = StageTimer()
     metadata = read_video(args)
     calibration, check = read_calibration(args, metadata, report)
+    part = closer_look(args, calibration, metadata)
     if not TRAINED_FPS[0] <= metadata.fps <= TRAINED_FPS[1]:
         report.warn(f"the video has {metadata.fps:.2f} frames per second and the networks "
                     "were trained at 30: ball and contacts are less reliable")
@@ -280,7 +304,7 @@ def run(args: argparse.Namespace, report: Reporter) -> None:
             "start": args.start,
             "frames": count,
             "slice frames": args.slice_frames,
-            **detection_settings(args),
+            **detection_settings(args, part),
         })
     model = load_contact_model(args.contact_weights)
     target = args.out / "match_data.json"
@@ -290,7 +314,7 @@ def run(args: argparse.Namespace, report: Reporter) -> None:
         target.unlink(missing_ok=True)
         plan = slice_ranges(args.start, count, args.slice_frames)
         report.emit("start", frames=count, fps=metadata.fps, slices=len(plan))
-        detect(args, plan, store, report)
+        detect(args, plan, store, report, calibration, part)
 
         from .pipeline.match_data import describe, read_match
 

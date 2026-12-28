@@ -123,18 +123,29 @@ class PoseDetector:
     def detect(self, frame: np.ndarray) -> list[PersonDetection]:
         return self.submit(self.prepare(frame))()
 
-    def prepare(self, frame: np.ndarray) -> PreparedFrame:
-        """Resize the frame as the network was trained to read it; no use of the card."""
+    def prepare(self, frame: np.ndarray, shape: tuple[int, int] | None = None) -> PreparedFrame:
+        """Resize the frame as the network was trained to read it; no use of the card.
+
+        Args:
+            shape: (height, width) to fill exactly, instead of the smallest that fits the
+                frame at the usual resolution.
+        """
         from ultralytics.data.augment import LetterBox
 
         from ..inference.gpu import staged
 
-        picture = LetterBox(self._imgsz, auto=True, stride=32)(image=frame)
+        picture = LetterBox(shape or self._imgsz, auto=shape is None, stride=32)(image=frame)
         return PreparedFrame(staged(np.ascontiguousarray(picture), self._device),
                              frame.shape[:2])
 
-    def submit(self, prepared: PreparedFrame) -> Callable[[], list[PersonDetection]]:
-        """Queue the frame and return the function that waits for its people."""
+    def submit(
+        self, prepared: PreparedFrame, min_confidence: float | None = None
+    ) -> Callable[[], list[PersonDetection]]:
+        """Queue the frame and return the function that waits for its people.
+
+        Args:
+            min_confidence: another threshold than the detector's, for this frame.
+        """
         import torch
 
         from ..inference.gpu import Answer, on_stream
@@ -145,7 +156,8 @@ class PoseDetector:
             picture = picture[None].permute(0, 3, 1, 2).flip(1).contiguous()
             size = tuple(picture.shape[2:])
             answer = Answer(self._placed(self._rows(picture, size), size, prepared.size))
-        return lambda: self._people(answer.numpy())
+        least = self._min_confidence if min_confidence is None else min_confidence
+        return lambda: self._people(answer.numpy(), least)
 
     def _rows(self, picture, size: tuple[int, int]):
         """Return the best anchors as rows of box centre and size, score and joints."""
@@ -192,15 +204,16 @@ class PoseDetector:
         joints = ops.scale_coords(size, joints, original)
         return torch.cat([box, rows[:, 4:5], placed, joints.flatten(1)], 1)
 
-    def _people(self, rows: np.ndarray) -> list[PersonDetection]:
+    @staticmethod
+    def _people(rows: np.ndarray, least: float) -> list[PersonDetection]:
         import torch
         from torchvision.ops import nms
 
         from .pose_decode import MOST_PEOPLE, OVERLAP
 
-        rows = rows[rows[:, 4] > self._min_confidence]
+        rows = rows[rows[:, 4] > least]
         kept = nms(torch.from_numpy(rows[:, :4]), torch.from_numpy(rows[:, 4]), OVERLAP)
         rows = rows[kept.numpy()[:MOST_PEOPLE]]
         return detections_from_arrays(rows[:, 5:9], rows[:, 4],
                                       rows[:, 9:].reshape(len(rows), -1, 3),
-                                      min_confidence=self._min_confidence)
+                                      min_confidence=least)
