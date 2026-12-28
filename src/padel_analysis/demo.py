@@ -27,6 +27,7 @@ from .contact.surfaces import Verdict, classify
 from .geometry.calibration import Calibration
 from .geometry.camera import court_surfaces, pose_from_calibration
 from .geometry.court import Court
+from .io.stage_timer import StageTimer
 from .io.video_source import VideoSource
 from .perception.appearance import torso_histogram
 from .perception.ground_point import AnkleMidpoint
@@ -57,13 +58,27 @@ CONTACT_REACH = 2
 LEFT_WRIST, RIGHT_WRIST = 9, 10
 
 
-def analyse(args: argparse.Namespace) -> dict:
-    """Run the first pass: what the drawing needs, frame by frame, then the ball path."""
-    from .ball.heatmap_net import NetCandidates
+def analyse(
+    args: argparse.Namespace, detector=None, finder=None, stages: StageTimer | None = None,
+    progress=None, keep_observations: bool = False,
+) -> dict:
+    """Run the first pass: what the drawing needs, frame by frame, then the ball path.
 
+    Args:
+        detector, finder: the player detector and the ball net, when already loaded.
+        stages: where the time spent per stage is added up.
+        progress: called with the number of frames done after each one, instead of
+            printing every 300.
+        keep_observations: also keep each person's court position and torso colours, so
+            the players can be tracked again without reading the video.
+    """
+    if finder is None:
+        from .ball.heatmap_net import NetCandidates
+
+        finder = NetCandidates(args.weights, spacing=SPACING)
+    detector = PoseDetector() if detector is None else detector
+    stages = StageTimer() if stages is None else stages
     calibration = Calibration.load(args.calibration)
-    detector = PoseDetector()
-    finder = NetCandidates(args.weights, spacing=SPACING)
     tracker = CourtSlotTracker()
     strategy = AnkleMidpoint()
     start, stop = args.start, args.start + args.frames - 1
@@ -72,9 +87,9 @@ def analyse(args: argparse.Namespace) -> dict:
     with VideoSource(args.video) as source:
         size = (source.metadata.width, source.metadata.height)
         window: dict[int, np.ndarray] = {}
-        for index, frame in source.iter_frames(
+        for index, frame in stages.over("decode", source.iter_frames(
             start=max(0, start - SPACING), stop=stop + SPACING + 1
-        ):
+        )):
             window[index] = frame
             for old in [f for f in window if f < index - 2 * SPACING]:
                 del window[old]
@@ -82,10 +97,13 @@ def analyse(args: argparse.Namespace) -> dict:
             if not start <= middle <= stop:
                 continue
 
-            detections = detector.detect(window[middle])
-            observations = observe(detections, window[middle], calibration, strategy)
-            assignment = tracker.update(observations)
-            raw = finder(window, middle)
+            with stages.measure("players"):
+                detections = detector.detect(window[middle])
+            with stages.measure("tracking"):
+                observations = observe(detections, window[middle], calibration, strategy)
+                assignment = tracker.update(observations)
+            with stages.measure("ball"):
+                raw = finder(window, middle)
             frames[middle] = {
                 "people": detections,
                 "assignment": assignment,
@@ -105,10 +123,15 @@ def analyse(args: argparse.Namespace) -> dict:
                 "raw": raw,
                 "candidates": demote_inside_boxes(raw, [d.bbox for d in detections]),
             }
-            if (middle - start + 1) % 300 == 0:
+            if keep_observations:
+                frames[middle]["observations"] = observations
+            if progress is not None:
+                progress(middle - start + 1)
+            elif (middle - start + 1) % 300 == 0:
                 print(f"  {middle - start + 1}/{args.frames}", flush=True)
 
-    path = best_path({f: v["candidates"] for f, v in frames.items()}, start, stop)
+    with stages.measure("ball_path"):
+        path = best_path({f: v["candidates"] for f, v in frames.items()}, start, stop)
     return {"start": start, "stop": stop, "size": size, "frames": frames, "path": path}
 
 
